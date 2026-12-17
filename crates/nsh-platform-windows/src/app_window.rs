@@ -165,6 +165,55 @@ pub(crate) fn hwnd_showing(surface: &Surface, view: &NshView) -> HWND {
     }
 }
 
+/// A window an announcement may come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnnouncementWindow {
+    /// The window (`ROOT_ID`: the main one).
+    pub(crate) window: NodeId,
+    /// Its top-level window: a window of the app's own can be a child of
+    /// another app's.
+    pub(crate) top: HWND,
+    /// It shows, not minimized or cloaked.
+    pub(crate) shown: bool,
+}
+
+/// The window an announcement comes from: the shown window of the app that
+/// has the focus, if any.
+pub(crate) fn announcement_source(surface: &Surface) -> Option<NodeId> {
+    let foreground = crate::window::foreground();
+    let mut windows = Vec::new();
+    let host = surface.hwnd();
+    if !host.is_invalid() {
+        windows.push(announcement_window(ROOT_ID, host));
+    }
+    for window in &*surface.windows.borrow() {
+        windows.push(announcement_window(window.id, window.hwnd));
+    }
+    announcement_target(&windows, foreground)
+}
+
+fn announcement_window(id: NodeId, hwnd: HWND) -> AnnouncementWindow {
+    // SAFETY: plain queries on a window handle; a handle that is no window
+    // answers false.
+    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let top = if top.is_invalid() { hwnd } else { top };
+    let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+        && !crate::presence::cloaked(top);
+    AnnouncementWindow {
+        window: id,
+        top,
+        shown,
+    }
+}
+
+/// The window of `windows` that has the focus, among the shown ones.
+fn announcement_target(windows: &[AnnouncementWindow], foreground: HWND) -> Option<NodeId> {
+    windows
+        .iter()
+        .find(|w| w.shown && w.top == foreground)
+        .map(|w| w.window)
+}
+
 /// The composition the web views and composed components of the window
 /// showing dialog root `id` are in, and its native window: made with the
 /// first of them.
@@ -894,5 +943,43 @@ fn destroy(surface: &Surface, window: &AppWindow) {
         if IsWindow(Some(window.hwnd)).as_bool() {
             let _ = DestroyWindow(window.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hwnd(handle: usize) -> HWND {
+        HWND(handle as *mut _)
+    }
+
+    fn window(window: NodeId, top: usize, shown: bool) -> AnnouncementWindow {
+        AnnouncementWindow {
+            window,
+            top: hwnd(top),
+            shown,
+        }
+    }
+
+    #[test]
+    fn an_announcement_comes_from_the_focused_window() {
+        let host = window(ROOT_ID, 1, false);
+        let dock = window(2, 2, true);
+        let other = window(4, 4, true);
+        // The focused window announces, not the hidden host.
+        assert_eq!(announcement_target(&[host, dock, other], hwnd(2)), Some(2));
+        // A window embedded in another app is a child: its top-level
+        // ancestor has the focus.
+        let embedded = AnnouncementWindow {
+            window: ROOT_ID,
+            top: hwnd(9),
+            shown: true,
+        };
+        assert_eq!(announcement_target(&[embedded], hwnd(9)), Some(ROOT_ID));
+        // A window that does not show is never the source.
+        assert_eq!(announcement_target(&[window(2, 2, false)], hwnd(2)), None);
+        // Nothing of the app has the focus.
+        assert_eq!(announcement_target(&[host, dock], hwnd(7)), None);
     }
 }

@@ -473,24 +473,40 @@ pub(super) fn name_changed(surface: &Rc<Surface>, view: &NshView) {
 /// Has `text` read (a live region's change, an announcement).
 pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str, assertive: bool) {
     let p = simple(surface.key(), view);
-    let processing = if assertive {
-        NotificationProcessing_ImportantMostRecent
-    } else {
-        NotificationProcessing_MostRecent
-    };
     let activity = BSTR::from(if view.is_some() {
         "nsh.live"
     } else {
         "nsh.announce"
     });
+    raise(&p, text, assertive, &activity);
+}
+
+/// Has `text` read as an announcement raised from `window`'s provider: the
+/// window the user is in, not the app's host window when it is hidden.
+pub(super) fn notify_window(surface: &Rc<Surface>, window: NodeId, text: &str) {
+    let p: IRawElementProviderSimple = Root {
+        key: surface.key(),
+        window,
+    }
+    .into();
+    raise(&p, text, false, &BSTR::from("nsh.announce"));
+}
+
+/// Raises the notification `text`, read assertively or not, under `activity`.
+fn raise(p: &IRawElementProviderSimple, text: &str, assertive: bool, activity: &BSTR) {
+    let processing = if assertive {
+        NotificationProcessing_ImportantMostRecent
+    } else {
+        NotificationProcessing_MostRecent
+    };
     // SAFETY: the strings live through the call.
     let _ = unsafe {
         UiaRaiseNotificationEvent(
-            &p,
+            p,
             NotificationKind_Other,
             processing,
             &BSTR::from(text),
-            &activity,
+            activity,
         )
     };
 }

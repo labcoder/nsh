@@ -837,11 +837,16 @@ pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
     }
 }
 
-/// Has assistive technologies read `text` (`announce`).
+/// Has assistive technologies read `text` (`announce`), from the window the
+/// user is in.
 #[allow(dead_code, reason = "system.rs calls it for `Command::Announce`")]
 pub(crate) fn announce(surface: &Rc<Surface>, text: &str) {
-    if clients_listening() {
-        uia::notify(surface, None, text, false);
+    if !clients_listening() {
+        return;
+    }
+    match crate::app_window::announcement_source(surface) {
+        Some(window) => uia::notify_window(surface, window, text),
+        None => uia::notify(surface, None, text, false),
     }
 }
 
