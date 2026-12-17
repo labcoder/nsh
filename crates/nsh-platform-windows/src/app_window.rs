@@ -175,11 +175,22 @@ pub(crate) struct AnnouncementWindow {
     pub(crate) top: HWND,
     /// It shows, not minimized or cloaked.
     pub(crate) shown: bool,
+    /// It can take the focus: it is focusable and activates.
+    pub(crate) can_focus: bool,
 }
 
-/// The window an announcement comes from: the shown window of the app that
-/// has the focus, if any.
-pub(crate) fn announcement_source(surface: &Surface) -> Option<NodeId> {
+/// What an announcement raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Announcement {
+    /// A notification from the window's provider.
+    Notify(NodeId),
+    /// The system alert from the window's provider: it shows, and it can't
+    /// take the focus.
+    Alert(NodeId),
+}
+
+/// The window an announcement comes from and what it raises, if any.
+pub(crate) fn announcement(surface: &Surface) -> Option<Announcement> {
     let foreground = crate::window::foreground();
     let mut windows = Vec::new();
     let host = surface.hwnd();
@@ -199,19 +210,33 @@ fn announcement_window(id: NodeId, hwnd: HWND) -> AnnouncementWindow {
     let top = if top.is_invalid() { hwnd } else { top };
     let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
         && !crate::presence::cloaked(top);
+    let can_focus = crate::window::shell(hwnd).is_none_or(|shell| {
+        let attrs = shell.attrs();
+        attrs.focusable && attrs.activate
+    });
     AnnouncementWindow {
         window: id,
         top,
         shown,
+        can_focus,
     }
 }
 
-/// The window of `windows` that has the focus, among the shown ones.
-fn announcement_target(windows: &[AnnouncementWindow], foreground: HWND) -> Option<NodeId> {
+/// The window of `windows` that announces, and what it raises: the focused
+/// shown window a notification; else the first shown window that can't take
+/// the focus the alert; else the first shown window a notification; nothing
+/// when none shows.
+fn announcement_target(windows: &[AnnouncementWindow], foreground: HWND) -> Option<Announcement> {
+    if let Some(w) = windows.iter().find(|w| w.shown && w.top == foreground) {
+        return Some(Announcement::Notify(w.window));
+    }
+    if let Some(w) = windows.iter().find(|w| w.shown && !w.can_focus) {
+        return Some(Announcement::Alert(w.window));
+    }
     windows
         .iter()
-        .find(|w| w.shown && w.top == foreground)
-        .map(|w| w.window)
+        .find(|w| w.shown)
+        .map(|w| Announcement::Notify(w.window))
 }
 
 /// The composition the web views and composed components of the window
@@ -954,32 +979,56 @@ mod tests {
         HWND(handle as *mut _)
     }
 
-    fn window(window: NodeId, top: usize, shown: bool) -> AnnouncementWindow {
+    fn window(window: NodeId, top: usize, shown: bool, can_focus: bool) -> AnnouncementWindow {
         AnnouncementWindow {
             window,
             top: hwnd(top),
             shown,
+            can_focus,
         }
     }
 
     #[test]
     fn an_announcement_comes_from_the_focused_window() {
-        let host = window(ROOT_ID, 1, false);
-        let dock = window(2, 2, true);
-        let other = window(4, 4, true);
+        let host = window(ROOT_ID, 1, false, true);
+        let dock = window(2, 2, true, false);
+        let other = window(4, 4, true, true);
         // The focused window announces, not the hidden host.
-        assert_eq!(announcement_target(&[host, dock, other], hwnd(2)), Some(2));
+        assert_eq!(
+            announcement_target(&[host, dock, other], hwnd(2)),
+            Some(Announcement::Notify(2))
+        );
         // A window embedded in another app is a child: its top-level
         // ancestor has the focus.
-        let embedded = AnnouncementWindow {
-            window: ROOT_ID,
-            top: hwnd(9),
-            shown: true,
-        };
-        assert_eq!(announcement_target(&[embedded], hwnd(9)), Some(ROOT_ID));
+        assert_eq!(
+            announcement_target(&[window(ROOT_ID, 9, true, true)], hwnd(9)),
+            Some(Announcement::Notify(ROOT_ID))
+        );
         // A window that does not show is never the source.
-        assert_eq!(announcement_target(&[window(2, 2, false)], hwnd(2)), None);
-        // Nothing of the app has the focus.
-        assert_eq!(announcement_target(&[host, dock], hwnd(7)), None);
+        assert_eq!(
+            announcement_target(&[window(2, 2, false, false)], hwnd(2)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_shown_window_that_cannot_focus_is_alerted() {
+        let host = window(ROOT_ID, 1, false, true);
+        let dock = window(2, 2, true, false);
+        // The dock never takes the focus: from a shown window without it,
+        // only a system alert is spoken.
+        assert_eq!(
+            announcement_target(&[host, dock], hwnd(7)),
+            Some(Announcement::Alert(2))
+        );
+        // An ordinary window in the background keeps a notification, from
+        // the first shown window.
+        let page = window(4, 4, true, true);
+        assert_eq!(
+            announcement_target(&[host, page], hwnd(7)),
+            Some(Announcement::Notify(4))
+        );
+        // Nothing shown, nothing raised.
+        assert_eq!(announcement_target(&[host], hwnd(7)), None);
     }
 }

@@ -59,6 +59,7 @@ use rustc_hash::FxHashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use crate::{
+    app_window::Announcement,
     surface::Surface,
     view::{NshView, ViewState},
 };
@@ -838,15 +839,17 @@ pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
 }
 
 /// Has assistive technologies read `text` (`announce`), from the window the
-/// user is in.
+/// user is in: a notification, or the system alert from a shown window that
+/// can't take the focus.
 #[allow(dead_code, reason = "system.rs calls it for `Command::Announce`")]
 pub(crate) fn announce(surface: &Rc<Surface>, text: &str) {
     if !clients_listening() {
         return;
     }
-    match crate::app_window::announcement_source(surface) {
-        Some(window) => uia::notify_window(surface, window, text),
-        None => uia::notify(surface, None, text, false),
+    match crate::app_window::announcement(surface) {
+        Some(Announcement::Notify(window)) => uia::notify_window(surface, window, text),
+        Some(Announcement::Alert(window)) => uia::system_alert(surface, window, text),
+        None => {}
     }
 }
 
