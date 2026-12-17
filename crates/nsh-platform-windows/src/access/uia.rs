@@ -511,6 +511,68 @@ fn raise(p: &IRawElementProviderSimple, text: &str, assertive: bool, activity: &
     };
 }
 
+/// Raises the system alert, named `text`, from `window`'s provider: what a
+/// shown window that can't take the focus has spoken.
+pub(super) fn system_alert(surface: &Rc<Surface>, window: NodeId, text: &str) {
+    let alert: IRawElementProviderSimple = Alert {
+        key: surface.key(),
+        window,
+        text: text.to_owned(),
+    }
+    .into();
+    // SAFETY: the provider outlives the call; UI Automation keeps its own
+    // reference.
+    let _ = unsafe { UiaRaiseAutomationEvent(&alert, UIA_SystemAlertEventId) };
+}
+
+/// The system alert's source: a text element named by the message, hosted by
+/// the window that raises it. UI Automation speaks an alert by the name of
+/// the provider it comes from.
+#[implement(IRawElementProviderSimple)]
+struct Alert {
+    key: u64,
+    /// The window it comes from (`ROOT_ID`: the main one).
+    window: NodeId,
+    text: String,
+}
+
+impl Alert_Impl {
+    /// The native window of the alert's window.
+    fn window(&self) -> Result<HWND> {
+        let surface = surface_of(self.key)?;
+        window(&surface, self.window)
+            .map(|(_, hwnd)| hwnd)
+            .ok_or_else(not_available)
+    }
+}
+
+impl IRawElementProviderSimple_Impl for Alert_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, _pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        none()
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        self.window()?;
+        Ok(match property {
+            UIA_NamePropertyId => Var::str(&self.text),
+            UIA_ControlTypePropertyId => Var::i32(UIA_TextControlTypeId.0),
+            UIA_FrameworkIdPropertyId | UIA_ProviderDescriptionPropertyId => Var::str("nsh"),
+            _ => Var::empty(),
+        }
+        .into_raw())
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        let hwnd = self.window()?;
+        // SAFETY: the window's live handle.
+        unsafe { UiaHostProviderFromHwnd(hwnd) }
+    }
+}
+
 /// The focus moved to `view`.
 pub(super) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
     let p = simple(surface.key(), Some(view));
